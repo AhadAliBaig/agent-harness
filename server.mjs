@@ -16,7 +16,14 @@ if (!MODEL_ID || !process.env.ANTHROPIC_API_KEY) {
   process.exit(1);
 }
 
-const { harness, agent } = await startAgent({ stateDir: resolve('.state'), modelId: MODEL_ID });
+let harness, agent;
+try {
+  ({ harness, agent } = await startAgent({ stateDir: resolve('.state'), modelId: MODEL_ID }));
+} catch (error) {
+  console.error(`Harness failed to start: ${error.message}`);
+  console.error('If you changed a tool or the agent definition, bump NAMESPACE or the agent name in src/agent.mjs.');
+  process.exit(1);
+}
 const plans = new Map(); // planId -> { root, before, ops }
 let busy = false;
 const ALLOWED_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
@@ -42,12 +49,25 @@ const sendJson = (res, status, data) => {
   res.end(JSON.stringify(data));
 };
 
+// Approvals waiting on the person: id -> resolve(boolean).
+const waiting = new Map();
+function askPerson(emit, request) {
+  const id = randomUUID();
+  emit({ type: 'approval', id, ...request });
+  return new Promise(resolve => waiting.set(id, resolve));
+}
+function denyAllWaiting() { for (const resolve of waiting.values()) resolve(false); waiting.clear(); }
+
 async function preview(req, res) {
   const { directory } = await readBody(req);
   res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
   const emit = data => res.write(JSON.stringify(data) + '\n');
   let session;
-  res.on('close', () => { if (!res.writableEnded) session?.cancel().catch(() => {}); });
+  res.on('close', () => {
+    if (res.writableEnded) return;
+    denyAllWaiting(); // closing the page is never an approval
+    session?.cancel().catch(() => {});
+  });
   try {
     const root = await resolveFolder(directory);
     const before = await snapshot(root);
@@ -57,20 +77,43 @@ async function preview(req, res) {
     emit({ type: 'before', root, items: before.items.map(i => i.path), dirs: before.dirs, flatten: ops });
 
     const folder = new VirtualFolder(root, state, ops);
+    emit({ type: 'scanning' });
+    const scan = await folder.scan();
+    emit({ type: 'scanned', ...scan });
+
     session = await agent.newSession({ workspace: root, scratch: false });
     previews.set(session.id, { folder, emit });
 
     const output = new AttemptOutput();
-    const run = await session.send('Organize the files in this folder.');
-    const stream = run.events();
-    for await (const item of stream) {
-      output.apply(item);
-      const s = item.summary;
-      if (s?.type === 'tool_started') emit({ type: 'tool_started', callId: s.callId, tool: s.qualifiedName ?? s.tool, args: s.arguments ?? null });
-      if (s?.type === 'tool_finished') emit({ type: 'tool_finished', callId: s.callId });
-      if (s?.type === 'assistant_delta' || s?.type === 'message') emit({ type: 'text', text: output.text });
+    let stream = (await session.send('Organize the files in this folder.')).events();
+    let result;
+    while (true) {
+      for await (const item of stream) {
+        output.apply(item);
+        const s = item.summary;
+        if (s?.type === 'tool_started') emit({ type: 'tool_started', callId: s.callId, tool: s.qualifiedName ?? s.tool, args: s.arguments ?? null });
+        if (s?.type === 'tool_finished') emit({ type: 'tool_finished', callId: s.callId });
+        if (s?.type === 'assistant_delta' || s?.type === 'message') emit({ type: 'text', text: output.text });
+      }
+      result = await stream.result();
+      if (result.status !== 'interrupted') break;
+      if (!result.interruptions.length) throw Error('Agent paused without saying why');
+      for (const pending of result.interruptions) {
+        // Only approval pauses are expected; questions are disabled.
+        if (pending.kind !== 'approval') throw Error(`Agent paused for an unsupported reason: ${pending.kind}`);
+        const path = pending.arguments?.path;
+        const info = typeof path === 'string' ? folder.files.get(path) : undefined;
+        const allowed = await askPerson(emit, {
+          source: 'agent', tool: pending.qualified_name ?? pending.tool, arguments: pending.arguments,
+          files: [{ path: String(path), reason: info?.confidential ? `API key: ${info.confidential.join(', ')}` : 'not flagged by the scan' }],
+        });
+        emit({ type: 'approval_answered', allowed });
+        if (!allowed && typeof path === 'string') folder.declined.add(path); // don't ask again for this file
+        await session.respond(pending, { decision: allowed ? 'once' : 'deny' });
+      }
+      // Continue the same run from where it paused.
+      stream = await session.resumeStreamed(stream.checkpoint());
     }
-    const result = await stream.result();
     if (result.status !== 'completed') {
       const p = result.providerError;
       const detail = p ? ` (model provider: ${p.category}${p.httpStatus ? `, HTTP ${p.httpStatus}` : ''})`
@@ -78,6 +121,15 @@ async function preview(req, res) {
       throw Error(`Agent run ended: ${result.status}${detail}. Nothing was changed.`);
     }
     emit({ type: 'text', text: result.finalOutput ?? output.text });
+
+    // Protected files, and flagged files the agent did not move, are proposed
+    // to the person in one approval. Denied ones fall through to Other.
+    const pending = folder.pendingConfidential();
+    if (pending.length) {
+      const allowed = await askPerson(emit, { source: 'app', files: pending });
+      emit({ type: 'approval_answered', allowed });
+      if (allowed) for (const { path } of pending) folder.toConfidential(path, 'confidential');
+    }
 
     const leftovers = folder.sweepLeftovers();
     const planId = randomUUID();
@@ -87,9 +139,19 @@ async function preview(req, res) {
   } catch (error) {
     emit({ type: 'error', message: error.message });
   } finally {
+    denyAllWaiting();
     if (session) previews.delete(session.id);
     res.end();
   }
+}
+
+async function answer(req, res) {
+  const { id, allowed } = await readBody(req);
+  const resolve = waiting.get(id);
+  if (!resolve) return sendJson(res, 404, { error: 'No approval is waiting with that id' });
+  waiting.delete(id);
+  resolve(allowed === true);
+  sendJson(res, 200, { ok: true });
 }
 
 async function apply(req, res) {
@@ -110,11 +172,13 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(await readFile(new URL('./public/index.html', import.meta.url)));
     }
-    if (req.method === 'POST' && (req.url === '/api/preview' || req.url === '/api/apply')) {
+    if (req.method === 'POST' && ['/api/preview', '/api/apply', '/api/approval'].includes(req.url)) {
       // Block other websites from calling this local API.
       const origin = req.headers.origin;
       if ((origin && !ALLOWED_ORIGINS.has(origin)) || req.headers['content-type'] !== 'application/json')
         return sendJson(res, 403, { error: 'Forbidden' });
+      // Approvals arrive while a preview is running, so they skip the busy lock.
+      if (req.url === '/api/approval') return await answer(req, res);
       if (busy) return sendJson(res, 409, { error: 'Another preview or apply is running' });
       busy = true;
       try { return await (req.url === '/api/preview' ? preview(req, res) : apply(req, res)); }

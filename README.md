@@ -30,6 +30,23 @@ Text is extracted from PDF (`pdfjs-dist`) and Word `.docx` (`mammoth`) files
 locally; only that 1 KiB is sent to the model. Scanned PDFs have no text layer,
 so the agent decides from the file name.
 
+## Confidential files
+
+- **Protected names.** Files named `.env` or ending in `.key` are hidden from
+  the agent, and every tool call that names one is rejected.
+- **Key scan.** Before the agent starts, the app scans every readable file on
+  your machine for known API key formats: Anthropic, OpenAI, AWS access key
+  IDs, GitHub, Slack, Google, Stripe live keys and private key blocks. It reads
+  text files up to 2 MiB and the first 3 pages of PDFs.
+- **Redaction.** `read_file` replaces each key with `[REDACTED API KEY]` before
+  the model sees the text, and marks the file as confidential.
+- **Approval.** Confidential files can only be moved with
+  `move_to_confidential`, which pauses the agent until you approve or decline
+  in the page. Protected files, and flagged files the agent left behind, are
+  proposed to you in one final approval. Anything you decline goes to `Other/`.
+
+Only known formats are matched, so keys from other services are not caught.
+
 ## Setup
 
 Requires Node 20 or later.
@@ -53,7 +70,9 @@ detection, and PDF/Word text extraction. They do not call the model.
 
 ## Limits
 
-- Flattening removes your existing folder structure. Try a test folder first.
+- Nothing on disk changes until you click Apply. Discarding a preview leaves
+  the folder exactly as it was. Once applied, though, the old subfolder
+  structure is gone, so try a test folder first.
 - Folders containing symlinks are refused.
 - `.DS_Store` files inside subfolders are deleted so those folders can be
   removed. The top-level one is left alone.

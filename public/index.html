@@ -105,6 +105,18 @@
   .result.bad { border-left-color: var(--removed); }
   .result p { margin: 0; }
   .result p + p { margin-top: 6px; }
+  /* Flags and the approval card */
+  .flag { color: var(--removed); font-size: 13px; font-weight: 600; margin-left: 8px; white-space: nowrap; }
+  .shelf section.secret .tape { background: var(--removed); }
+  .ask { margin-top: 24px; background: var(--sheet); border: 2px solid var(--removed); border-radius: 4px; padding: 18px 20px; }
+  .ask h2 { color: var(--removed); }
+  .ask p { margin: 6px 0 12px; max-width: 65ch; }
+  .ask ul { margin: 0 0 16px; padding: 0; list-style: none; }
+  .ask li { padding: 6px 0; border-top: 1px solid var(--rule); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+  .ask li b { font-weight: 600; overflow-wrap: anywhere; }
+  .ask li span { color: var(--graphite); font-size: 14px; }
+  .ask .buttons { display: flex; gap: 10px; flex-wrap: wrap; }
+  .ask .danger { background: var(--removed); border-color: var(--removed); color: #fff; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -127,6 +139,16 @@
     <li data-stage="apply">Apply to disk</li>
   </ol>
   <p class="status" id="status" role="status">Nothing moves until you apply the preview.</p>
+
+  <section class="ask" id="ask" hidden aria-live="assertive">
+    <h2 id="askTitle"></h2>
+    <p id="askText"></p>
+    <ul id="askFiles"></ul>
+    <div class="buttons">
+      <button id="askYes" class="danger" type="button">Move to Confidential</button>
+      <button id="askNo" class="quiet" type="button">Don't move</button>
+    </div>
+  </section>
 
   <div class="compare" id="compare" hidden>
     <section aria-labelledby="beforeTitle">
@@ -164,7 +186,7 @@
   const $ = id => document.getElementById(id);
   const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
   const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  let planId = null, opCount = 0;
+  let planId = null, opCount = 0, askId = null, flags = {}, lastBefore = null, lastFlatten = [];
   const calls = new Map();
 
   function stage(name) {
@@ -190,6 +212,13 @@
   }
   const countFiles = n => n.files.length + [...n.dirs.values()].reduce((s, d) => s + countFiles(d), 0);
 
+  // A file name, plus a red note when the scan flagged it.
+  function fileItem(name, flag) {
+    const li = el('li', name);
+    if (flag) li.append(el('span', flag === 'protected' ? 'protected name' : 'contains API key', 'flag'));
+    return li;
+  }
+
   // Current folder. Folders that flatten will remove are struck through.
   function renderBefore(dirs, files, removed) {
     const build = (n, prefix) => {
@@ -203,7 +232,7 @@
         li.append(build(n.dirs.get(name), path + '/'));
         ul.append(li);
       });
-      n.files.sort().forEach(name => ul.append(el('li', name)));
+      n.files.sort().forEach(name => ul.append(fileItem(name, flags[prefix + name])));
       return ul;
     };
     $('before').replaceChildren(...build(nest(dirs, files), '').childNodes);
@@ -211,26 +240,26 @@
   }
 
   // Result: one tape label per top-level folder, with its files listed under it.
-  function renderAfter(dirs, files) {
+  function renderAfter(dirs, files, afterFlags) {
     const root = nest(dirs, files);
     const shelf = $('after');
     shelf.replaceChildren();
-    const list = (n, into) => {
+    const list = (n, into, prefix) => {
       const ul = document.createElement('ul');
-      n.files.sort().forEach(name => ul.append(el('li', name)));
+      n.files.sort().forEach(name => ul.append(fileItem(name, afterFlags[prefix + name])));
       if (n.files.length) into.append(ul);
       [...n.dirs.keys()].sort().forEach(name => {
         const sub = el('div', null, 'sub');
         sub.append(el('div', name + '/', 'dir'));
-        list(n.dirs.get(name), sub);
+        list(n.dirs.get(name), sub, prefix + name + '/');
         into.append(sub);
       });
     };
     [...root.dirs.keys()].sort().forEach(name => {
       const n = root.dirs.get(name);
-      const section = document.createElement('section');
+      const section = el('section', null, name === 'Confidential' ? 'secret' : '');
       section.append(el('span', name, 'tape'), el('p', plural(countFiles(n), 'item'), 'count'));
-      list(n, section);
+      list(n, section, name + '/');
       shelf.append(section);
     });
     if (root.files.length) {
@@ -245,7 +274,7 @@
   }
 
   const describe = (tool, args) => {
-    const name = String(tool).replace(/^files(\.|__)/, '');
+    const name = String(tool).replace(/^files[a-z0-9_]*?(\.|__)/, ''); // drop the versioned namespace
     if (!args || typeof args !== 'object') return name;
     return `${name}(${Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')})`;
   };
@@ -261,12 +290,42 @@
   function handle(msg) {
     if (msg.type === 'before') {
       const removed = new Set(msg.flatten.filter(o => o.op === 'rmdir').map(o => o.path));
+      lastBefore = { dirs: msg.dirs, items: msg.items, removed }; lastFlatten = msg.flatten;
       renderBefore(msg.dirs, msg.items, removed);
       $('beforeCount').textContent = `${plural(msg.items.length, 'item')} in ${plural(msg.dirs.length, 'folder')}`;
       $('compare').hidden = false; $('agent').hidden = false;
       const moves = msg.flatten.filter(o => o.op === 'move').length;
       addCall(`Flatten, planned by the app: move ${plural(moves, 'file')} to the top level, remove ${plural(removed.size, 'folder')}.`, 'app');
       stage('sort');
+      status('The agent is sorting a copy of the folder. Your files have not moved.');
+    } else if (msg.type === 'scanning') {
+      status('Checking files for API keys. This runs on your Mac; nothing is sent to the model.');
+    } else if (msg.type === 'scanned') {
+      // Flags use paths from before flattening, so map them through the flatten moves.
+      flags = {};
+      const moved = new Map(lastFlatten.filter(o => o.op === 'move').map(o => [o.to, o.from]));
+      msg.blocked.forEach(p => flags[moved.get(p) ?? p] = 'protected');
+      msg.confidential.forEach(c => flags[moved.get(c.path) ?? c.path] = 'api key');
+      renderBefore(lastBefore.dirs, lastBefore.items, lastBefore.removed);
+      const n = msg.blocked.length + msg.confidential.length;
+      addCall(n ? `Key scan by the app: ${plural(msg.confidential.length, 'file')} with API keys, ${plural(msg.blocked.length, 'protected file')}. The agent only sees redacted text.`
+                : 'Key scan by the app: no API keys found.', 'app');
+      status('The agent is sorting a copy of the folder. Your files have not moved.');
+    } else if (msg.type === 'approval') {
+      askId = msg.id;
+      const fromAgent = msg.source === 'agent';
+      $('askTitle').textContent = fromAgent ? 'The agent wants to move a file to Confidential' : `Move ${plural(msg.files.length, 'file')} to Confidential?`;
+      $('askText').textContent = fromAgent
+        ? 'It is paused until you answer. This only changes the preview; nothing on disk moves until you apply.'
+        : 'These files have protected names or contain API keys and are still outside Confidential. If you say no, they go to Other.';
+      $('askFiles').replaceChildren(...msg.files.map(f => { const li = el('li'); li.append(el('b', f.path), el('span', f.reason)); return li; }));
+      $('ask').hidden = false;
+      $('askYes').focus();
+      if (fromAgent) addCall(`Waiting for your approval: ${describe(msg.tool, msg.arguments)}`, 'app');
+      status('Waiting for your answer.');
+    } else if (msg.type === 'approval_answered') {
+      $('ask').hidden = true; askId = null;
+      addCall(msg.allowed ? 'You approved the move to Confidential.' : 'You declined the move to Confidential.', 'app');
       status('The agent is sorting a copy of the folder. Your files have not moved.');
     } else if (msg.type === 'tool_started') {
       if (!calls.has(msg.callId)) addCall(describe(msg.tool, msg.args), 'running', msg.callId);
@@ -280,7 +339,7 @@
       $('summaryBox').hidden = !msg.text; $('summary').textContent = msg.text;
     } else if (msg.type === 'after') {
       planId = msg.planId; opCount = msg.ops.length;
-      renderAfter(msg.tree.dirs, msg.tree.files);
+      renderAfter(msg.tree.dirs, msg.tree.files, msg.tree.flags);
       $('afterCount').textContent = `${plural(msg.tree.files.length, 'item')} in ${plural(msg.tree.dirs.length, 'folder')}`;
       if (msg.leftovers.length) addCall(`The agent left ${plural(msg.leftovers.length, 'file')} at the top level. The app put them in Other.`, 'app');
       $('decideText').textContent = `${plural(opCount, 'change')} ready. Nothing has moved yet.`;
@@ -296,7 +355,8 @@
   function reset() {
     planId = null; calls.clear();
     $('calls').replaceChildren(); $('summary').textContent = '';
-    ['compare', 'agent', 'summaryBox', 'decide', 'result'].forEach(id => $(id).hidden = true);
+    ['compare', 'agent', 'summaryBox', 'decide', 'result', 'ask'].forEach(id => $(id).hidden = true);
+    askId = null; flags = {};
     $('after').replaceChildren(el('p', 'Waiting for the agent.', 'wait'));
     $('afterCount').textContent = '';
     stage(null);
@@ -321,6 +381,18 @@
     } catch (err) { status(err.message, true); }
     finally { busy(false); }
   });
+
+  async function answerAsk(allowed) {
+    if (!askId) return;
+    $('askYes').disabled = $('askNo').disabled = true;
+    try {
+      const res = await fetch('/api/approval', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: askId, allowed }) });
+      if (!res.ok) throw Error((await res.json()).error);
+    } catch (err) { status(err.message, true); }
+    finally { $('askYes').disabled = $('askNo').disabled = false; }
+  }
+  $('askYes').addEventListener('click', () => answerAsk(true));
+  $('askNo').addEventListener('click', () => answerAsk(false));
 
   $('discard').addEventListener('click', () => { reset(); status('Preview discarded. The folder was not changed.'); });
 
