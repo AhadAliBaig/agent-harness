@@ -1,0 +1,15 @@
+{
+  "name": "agent-harness",
+  "version": "1.0.0",
+  "main": "server.mjs",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@openworkerai/harness-sdk": "0.1.0-beta.5",
+    "mammoth": "1.13.0",
+    "pdfjs-dist": "6.5.438"
+  },
+  "type": "module"
+}

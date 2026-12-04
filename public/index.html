@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File Organizer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500&family=Atkinson+Hyperlegible+Next:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f6f7f5;
+    --sheet: #ffffff;
+    --ink: #1e2a2f;
+    --graphite: #5e6b72;
+    --rule: #d9dedb;
+    --tape: #244a7a;
+    --kept: #11704f;
+    --removed: #a8281c;
+    --sans: "Atkinson Hyperlegible Next", "Atkinson Hyperlegible", system-ui, sans-serif;
+    --mono: "Atkinson Hyperlegible Mono", ui-monospace, Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 400 16px/1.5 var(--sans); }
+  main { max-width: 1120px; margin: 0 auto; padding: 48px 16px 120px; }
+  :focus-visible { outline: 3px solid var(--tape); outline-offset: 2px; }
+
+  /* Header and folder input */
+  h1 { font-size: 40px; line-height: 1.1; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
+  .lede { color: var(--graphite); margin: 8px 0 28px; max-width: 60ch; }
+  form { display: flex; gap: 10px; flex-wrap: wrap; align-items: stretch; }
+  .field { flex: 1 1 320px; display: flex; align-items: center; background: var(--sheet); border: 2px solid var(--ink); border-radius: 4px; }
+  .field input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 12px 14px; font: 600 18px var(--sans); color: var(--ink); }
+  .field input:focus { outline: none; }
+  .field:focus-within { outline: 3px solid var(--tape); outline-offset: 2px; }
+  button { font: 600 16px var(--sans); border-radius: 4px; padding: 12px 20px; cursor: pointer; border: 2px solid var(--ink); }
+  .primary { background: var(--ink); color: var(--paper); }
+  .quiet { background: transparent; color: var(--ink); }
+  button:disabled { opacity: .45; cursor: default; }
+
+  /* Progress through the four stages */
+  ol.stages { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 28px; padding: 0; margin: 28px 0 0; color: var(--graphite); font-size: 15px; }
+  ol.stages li { display: flex; align-items: center; gap: 8px; }
+  ol.stages li::before { content: ""; width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; }
+  ol.stages li.active { color: var(--ink); font-weight: 600; }
+  ol.stages li.active::before { background: var(--tape); border-color: var(--tape); }
+  ol.stages li.done { color: var(--ink); }
+  ol.stages li.done::before { background: var(--ink); border-color: var(--ink); }
+  .status { margin: 14px 0 0; min-height: 1.5em; }
+  .status.error { color: var(--removed); font-weight: 600; }
+
+  /* Before and after */
+  .compare { display: grid; grid-template-columns: 1fr 1.25fr; margin-top: 32px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; }
+  .compare > section { padding: 20px 24px 24px; min-width: 0; }
+  .compare > section + section { border-left: 1px solid var(--rule); }
+  @media (max-width: 760px) { .compare { grid-template-columns: 1fr; } .compare > section + section { border-left: 0; border-top: 1px solid var(--rule); } }
+  h2 { font-size: 20px; font-weight: 800; margin: 0; }
+  .count { color: var(--graphite); font-size: 15px; margin: 2px 0 16px; }
+  .scroll { max-height: 460px; overflow: auto; }
+  ul.tree, ul.tree ul { list-style: none; margin: 0; padding: 0; }
+  ul.tree ul { padding-left: 18px; border-left: 1px solid var(--rule); margin-left: 6px; }
+  ul.tree li { padding: 1px 0; overflow-wrap: anywhere; }
+  .dir { font-weight: 600; }
+  .dir.gone { color: var(--removed); text-decoration: line-through; }
+  .note { color: var(--graphite); font-size: 14px; margin-left: 6px; }
+  .wait { color: var(--graphite); }
+
+  /* The after tree: each folder is a strip of label tape */
+  .shelf { display: grid; gap: 18px; }
+  .tape { display: inline-block; background: var(--tape); color: #fff; font-weight: 800; font-size: 15px; letter-spacing: 0.06em;
+    padding: 3px 12px 4px; border-radius: 2px; transform: rotate(-0.6deg);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 -1px 0 rgba(0,0,0,.25);
+    text-shadow: 0 -1px 0 rgba(0,0,0,.35); }
+  .shelf section:nth-child(even) .tape { transform: rotate(0.5deg); }
+  .shelf .tape + .count { margin: 4px 0 4px; font-size: 14px; }
+  .shelf ul { list-style: none; margin: 0; padding: 0 0 0 2px; }
+  .shelf li { padding: 1px 0; overflow-wrap: anywhere; }
+  .shelf .sub { margin-top: 6px; padding-left: 14px; border-left: 1px solid var(--rule); }
+  .shelf .sub .dir { font-size: 15px; }
+  .stray { color: var(--removed); font-weight: 600; }
+  @media (prefers-reduced-motion: no-preference) {
+    .shelf.reveal .tape { animation: press .35s ease-out backwards; }
+    @keyframes press { from { opacity: 0; transform: translateY(-4px) rotate(-2deg); } }
+  }
+
+  /* What the agent did */
+  .agent { margin-top: 32px; display: grid; grid-template-columns: 1fr 1fr; gap: 32px; }
+  @media (max-width: 760px) { .agent { grid-template-columns: 1fr; } }
+  ol.calls { margin: 12px 0 0; padding: 0; list-style: none; max-height: 360px; overflow: auto; font: 400 13.5px/1.55 var(--mono); border-top: 1px solid var(--rule); }
+  ol.calls li { padding: 5px 0; border-bottom: 1px solid var(--rule); display: grid; grid-template-columns: 3.5ch 1fr; gap: 8px; overflow-wrap: anywhere; }
+  ol.calls .n { color: var(--graphite); text-align: right; }
+  ol.calls li.running { color: var(--graphite); }
+  ol.calls li.failed { color: var(--removed); }
+  ol.calls li.app { font-family: var(--sans); font-size: 14.5px; }
+  .summary { margin: 12px 0 0; white-space: pre-wrap; max-width: 65ch; }
+
+  /* Decision bar */
+  .decide { position: sticky; bottom: 0; margin-top: 32px; background: var(--ink); color: var(--paper); border-radius: 4px;
+    padding: 14px 18px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .decide p { margin: 0; flex: 1 1 260px; }
+  .decide .quiet { color: var(--paper); border-color: var(--paper); }
+  .decide .primary { background: var(--paper); color: var(--ink); border-color: var(--paper); }
+  @media (max-width: 520px) { .decide button { flex: 1; } }
+  .result { margin-top: 24px; padding: 16px 20px; background: var(--sheet); border-left: 4px solid var(--kept); }
+  .result.bad { border-left-color: var(--removed); }
+  .result p { margin: 0; }
+  .result p + p { margin-top: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>File Organizer</h1>
+  <p class="lede">Pulls every file in a folder up to the top, then sorts them into new subfolders. You see the full result before anything on disk moves.</p>
+
+  <form id="form">
+    <label class="field">
+      <input id="directory" value="Downloads/" autocomplete="off" spellcheck="false" aria-label="Folder to organize: a path inside your home folder, or a full path">
+    </label>
+    <button id="preview" class="primary" type="submit">Preview changes</button>
+  </form>
+
+  <ol class="stages" id="stages" aria-label="Progress">
+    <li data-stage="read">Read the folder</li>
+    <li data-stage="sort">Agent sorts a copy</li>
+    <li data-stage="review">You review</li>
+    <li data-stage="apply">Apply to disk</li>
+  </ol>
+  <p class="status" id="status" role="status">Nothing moves until you apply the preview.</p>
+
+  <div class="compare" id="compare" hidden>
+    <section aria-labelledby="beforeTitle">
+      <h2 id="beforeTitle">Now</h2>
+      <p class="count" id="beforeCount"></p>
+      <div class="scroll"><ul class="tree" id="before"></ul></div>
+    </section>
+    <section aria-labelledby="afterTitle">
+      <h2 id="afterTitle">After</h2>
+      <p class="count" id="afterCount"></p>
+      <div class="scroll"><div class="shelf" id="after"></div></div>
+    </section>
+  </div>
+
+  <div class="agent" id="agent" hidden>
+    <section>
+      <h2>Tool calls</h2>
+      <ol class="calls" id="calls"></ol>
+    </section>
+    <section id="summaryBox" hidden>
+      <h2>Agent's notes</h2>
+      <p class="summary" id="summary"></p>
+    </section>
+  </div>
+
+  <div class="result" id="result" hidden></div>
+
+  <div class="decide" id="decide" hidden>
+    <p id="decideText"></p>
+    <button id="discard" class="quiet" type="button">Discard</button>
+    <button id="apply" class="primary" type="button">Apply changes</button>
+  </div>
+</main>
+<script>
+  const $ = id => document.getElementById(id);
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  let planId = null, opCount = 0;
+  const calls = new Map();
+
+  function stage(name) {
+    const order = ['read', 'sort', 'review', 'apply'];
+    const at = order.indexOf(name);
+    document.querySelectorAll('#stages li').forEach(li => {
+      const i = order.indexOf(li.dataset.stage);
+      li.className = i < at ? 'done' : i === at ? 'active' : '';
+    });
+  }
+  function status(text, isError = false) { $('status').textContent = text; $('status').className = isError ? 'status error' : 'status'; }
+
+  // Path list to a nested node structure.
+  function nest(dirs, files) {
+    const root = { dirs: new Map(), files: [] };
+    const node = path => path.split('/').reduce((n, part) => {
+      if (!n.dirs.has(part)) n.dirs.set(part, { dirs: new Map(), files: [] });
+      return n.dirs.get(part);
+    }, root);
+    dirs.forEach(d => node(d));
+    files.forEach(f => { const i = f.lastIndexOf('/'); (i < 0 ? root : node(f.slice(0, i))).files.push(f.slice(i + 1)); });
+    return root;
+  }
+  const countFiles = n => n.files.length + [...n.dirs.values()].reduce((s, d) => s + countFiles(d), 0);
+
+  // Current folder. Folders that flatten will remove are struck through.
+  function renderBefore(dirs, files, removed) {
+    const build = (n, prefix) => {
+      const ul = document.createElement('ul');
+      [...n.dirs.keys()].sort().forEach(name => {
+        const path = prefix + name;
+        const gone = removed.has(path);
+        const li = el('li');
+        li.append(el('span', name + '/', gone ? 'dir gone' : 'dir'));
+        if (gone && !prefix) li.append(el('span', 'removed after its files move up', 'note'));
+        li.append(build(n.dirs.get(name), path + '/'));
+        ul.append(li);
+      });
+      n.files.sort().forEach(name => ul.append(el('li', name)));
+      return ul;
+    };
+    $('before').replaceChildren(...build(nest(dirs, files), '').childNodes);
+    if (!files.length && !dirs.length) $('before').append(el('li', 'This folder is empty.', 'wait'));
+  }
+
+  // Result: one tape label per top-level folder, with its files listed under it.
+  function renderAfter(dirs, files) {
+    const root = nest(dirs, files);
+    const shelf = $('after');
+    shelf.replaceChildren();
+    const list = (n, into) => {
+      const ul = document.createElement('ul');
+      n.files.sort().forEach(name => ul.append(el('li', name)));
+      if (n.files.length) into.append(ul);
+      [...n.dirs.keys()].sort().forEach(name => {
+        const sub = el('div', null, 'sub');
+        sub.append(el('div', name + '/', 'dir'));
+        list(n.dirs.get(name), sub);
+        into.append(sub);
+      });
+    };
+    [...root.dirs.keys()].sort().forEach(name => {
+      const n = root.dirs.get(name);
+      const section = document.createElement('section');
+      section.append(el('span', name, 'tape'), el('p', plural(countFiles(n), 'item'), 'count'));
+      list(n, section);
+      shelf.append(section);
+    });
+    if (root.files.length) {
+      const section = document.createElement('section');
+      section.append(el('p', 'Still at the top level', 'stray'));
+      const ul = document.createElement('ul');
+      root.files.forEach(f => ul.append(el('li', f)));
+      section.append(ul);
+      shelf.append(section);
+    }
+    shelf.classList.remove('reveal'); void shelf.offsetWidth; shelf.classList.add('reveal');
+  }
+
+  const describe = (tool, args) => {
+    const name = String(tool).replace(/^files(\.|__)/, '');
+    if (!args || typeof args !== 'object') return name;
+    return `${name}(${Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join(', ')})`;
+  };
+  function addCall(text, cls, id) {
+    const li = el('li', null, cls);
+    li.append(el('span', String($('calls').children.length + 1), 'n'), el('span', text, 'text'));
+    if (id) calls.set(id, li);
+    $('calls').append(li);
+    $('calls').scrollTop = $('calls').scrollHeight;
+    return li;
+  }
+
+  function handle(msg) {
+    if (msg.type === 'before') {
+      const removed = new Set(msg.flatten.filter(o => o.op === 'rmdir').map(o => o.path));
+      renderBefore(msg.dirs, msg.items, removed);
+      $('beforeCount').textContent = `${plural(msg.items.length, 'item')} in ${plural(msg.dirs.length, 'folder')}`;
+      $('compare').hidden = false; $('agent').hidden = false;
+      const moves = msg.flatten.filter(o => o.op === 'move').length;
+      addCall(`Flatten, planned by the app: move ${plural(moves, 'file')} to the top level, remove ${plural(removed.size, 'folder')}.`, 'app');
+      stage('sort');
+      status('The agent is sorting a copy of the folder. Your files have not moved.');
+    } else if (msg.type === 'tool_started') {
+      if (!calls.has(msg.callId)) addCall(describe(msg.tool, msg.args), 'running', msg.callId);
+    } else if (msg.type === 'tool_finished') {
+      const li = calls.get(msg.callId); if (li?.className === 'running') li.className = '';
+    } else if (msg.type === 'tool_error') {
+      const li = calls.get(msg.callId) ?? addCall('', 'failed', msg.callId);
+      li.className = 'failed';
+      li.querySelector('.text').textContent += `  failed: ${msg.error}`;
+    } else if (msg.type === 'text') {
+      $('summaryBox').hidden = !msg.text; $('summary').textContent = msg.text;
+    } else if (msg.type === 'after') {
+      planId = msg.planId; opCount = msg.ops.length;
+      renderAfter(msg.tree.dirs, msg.tree.files);
+      $('afterCount').textContent = `${plural(msg.tree.files.length, 'item')} in ${plural(msg.tree.dirs.length, 'folder')}`;
+      if (msg.leftovers.length) addCall(`The agent left ${plural(msg.leftovers.length, 'file')} at the top level. The app put them in Other.`, 'app');
+      $('decideText').textContent = `${plural(opCount, 'change')} ready. Nothing has moved yet.`;
+      $('apply').textContent = `Apply ${plural(opCount, 'change')}`;
+      $('decide').hidden = false;
+      stage('review');
+      status('Check the After column. Apply to make these changes, or discard to leave the folder as it is.');
+    } else if (msg.type === 'error') {
+      status(msg.message, true);
+    }
+  }
+
+  function reset() {
+    planId = null; calls.clear();
+    $('calls').replaceChildren(); $('summary').textContent = '';
+    ['compare', 'agent', 'summaryBox', 'decide', 'result'].forEach(id => $(id).hidden = true);
+    $('after').replaceChildren(el('p', 'Waiting for the agent.', 'wait'));
+    $('afterCount').textContent = '';
+    stage(null);
+  }
+  const busy = on => { $('preview').disabled = $('apply').disabled = $('discard').disabled = on; };
+
+  $('form').addEventListener('submit', async e => {
+    e.preventDefault();
+    reset(); busy(true); stage('read'); status('Reading the folder.');
+    try {
+      const res = await fetch('/api/preview', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ directory: $('directory').value }) });
+      if (!res.ok) throw Error((await res.json()).error);
+      const reader = res.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let i;
+        while ((i = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, i); buffer = buffer.slice(i + 1); if (line) handle(JSON.parse(line)); }
+      }
+    } catch (err) { status(err.message, true); }
+    finally { busy(false); }
+  });
+
+  $('discard').addEventListener('click', () => { reset(); status('Preview discarded. The folder was not changed.'); });
+
+  $('apply').addEventListener('click', async () => {
+    busy(true); stage('apply'); status('Applying changes to the folder.');
+    try {
+      const res = await fetch('/api/apply', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ planId }) });
+      const data = await res.json();
+      $('decide').hidden = true; $('result').hidden = false;
+      if (!res.ok) {
+        $('result').className = 'result bad';
+        $('result').replaceChildren(el('p', data.error), el('p', 'The folder was not changed.'));
+        status('Not applied.', true);
+        return;
+      }
+      const failed = data.log.find(l => !l.ok);
+      $('result').className = data.completed ? 'result' : 'result bad';
+      const lines = [el('p', data.completed ? `Applied ${plural(data.done, 'change')}.` : `Applied ${data.done} of ${data.total} changes, then stopped.`)];
+      if (failed) lines.push(el('p', `Stopped at ${describe(failed.op, failed.path ? { path: failed.path } : { from: failed.from, to: failed.to })}: ${failed.error}. Check the folder before running again.`));
+      $('result').replaceChildren(...lines);
+      if (data.completed) { stage('done'); document.querySelectorAll('#stages li').forEach(li => li.className = 'done'); }
+      status(data.completed ? 'Done. The folder now matches the After column.' : 'Partly applied.', !data.completed);
+    } catch (err) { status(err.message, true); }
+    finally { busy(false); planId = null; }
+  });
+</script>
+</body>
+</html>
