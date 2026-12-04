@@ -47,6 +47,11 @@ so the agent decides from the file name.
 
 Only known formats are matched, so keys from other services are not caught.
 
+![The agent paused, asking to move config.txt to Confidential because it contains a GitHub key](docs/approval.png)
+
+A live run on the demo folder: the agent found the GitHub key in `config.txt`
+and is paused until you approve the move.
+
 ## Setup
 
 Requires Node 20 or later.
@@ -57,6 +62,19 @@ Requires Node 20 or later.
 
 The folder box accepts a path inside your home folder (`Downloads/`) or a full
 path.
+
+## Demo folder
+
+```sh
+npm run demo
+```
+
+Builds `demo-folder/` in the repo with a messy mix of files: nested folders,
+duplicate names, a resume with a misleading name, a `.env`, a `.key` file and
+two files containing fake API keys. Paste the printed path into the app. Run it
+again to rebuild the folder after an Apply. The fake keys are assembled when the
+script runs, so the repo itself contains no key-shaped strings, and the folder
+is gitignored.
 
 ## Tests
 
